@@ -1,21 +1,77 @@
-#include "raylib.h"
+// main.cpp — program entry point and orchestration layer.
+//
+// Responsibilities kept deliberately narrow:
+//   1. Open/configure the raylib window.
+//   2. Own the flock (the std::vector<Boid>) and its config.
+//   3. Feed user input and frame timing into the simulation/update calls.
+//   4. Drive one frame: input -> update -> draw.
+// All flock math lives in Boid.cpp; this file only wires pieces together.
 
-int main()
-{
-	constexpr int screenWidth = 1280;
-	constexpr int screenHeight = 720;
+#include "Boid.h"          // Boid, BoidConfig, Spawn/Update/Draw declarations
+#include "raylib.h"         // window, input, drawing, TextFormat
+#include "resource_dir.h"   // template helper: SearchAndSetResourceDir
 
-	SetConfigFlags(FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI);
-	InitWindow(screenWidth, screenHeight, "2D Boids: Spatial Hashing vs Naive");
+#include <cstddef>          // std::size_t
 
-	while (!WindowShouldClose())
-	{
-		BeginDrawing();
-		ClearBackground(Color{18, 20, 26, 255});
-		DrawText("2D Boids Project - Build Ready", 20, 20, 20, RAYWHITE);
-		EndDrawing();
-	}
+int main() {
+    constexpr int screenWidth = 1280;     // constexpr: fixed at compile time
+    constexpr int screenHeight = 720;
+    constexpr std::size_t initialBoidCount = 500;
 
-	CloseWindow();
-	return 0;
+    // Window setup. SetConfigFlags must run BEFORE InitWindow to take effect.
+    // FLAG_VSYNC_HINT caps the frame rate to the monitor refresh; useful now,
+    // but the performance-comparison runs will switch to uncapped FPS.
+    // FLAG_WINDOW_HIGHDPI requests full-resolution rendering on HiDPI screens.
+    SetConfigFlags(FLAG_VSYNC_HINT | FLAG_WINDOW_HIGHDPI);
+    InitWindow(screenWidth, screenHeight, "2D Boids: Spatial Hashing vs Naive");
+
+    // raylib template convention (resource_dir.h ships with the quickstart):
+    // locate the "resources" directory near the executable and make it the
+    // working directory, so asset loads use stable relative paths later.
+    SearchAndSetResourceDir("resources");
+
+    BoidConfig config;   // default-constructed with the values in Boid.h
+    std::vector<Boid> boids = SpawnBoids(initialBoidCount, screenWidth, screenHeight);
+
+    // Main loop: runs once per frame until the window is closed
+    // (WindowShouldClose() is true on the OS close event or ESC by default).
+    while (!WindowShouldClose()) {
+        // --- Input ---------------------------------------------------------
+        // Variable boid counts so both modes can later be shown scaling from
+        // hundreds to 10,000+. IsKeyPressed fires once per physical press.
+        // Adding spawns a batch and appends it; removing uses resize() to
+        // truncate the vector (destroying only the tail elements).
+        if (IsKeyPressed(KEY_UP)) {
+            std::vector<Boid> added = SpawnBoids(100, screenWidth, screenHeight);
+            boids.insert(boids.end(), added.begin(), added.end());
+        }
+        if (IsKeyPressed(KEY_DOWN) && boids.size() >= 100) {
+            boids.resize(boids.size() - 100);
+        }
+
+        // --- Simulate ------------------------------------------------------
+        // GetFrameTime() returns last frame's duration in seconds; passing it
+        // in keeps Boid.cpp free of raylib timing calls.
+        const float dt = GetFrameTime();
+        UpdateBoids(boids, dt, config);
+
+        // --- Draw ----------------------------------------------------------
+        // All drawing must sit between BeginDrawing/EndDrawing; raylib swaps
+        // the finished frame to the screen at EndDrawing.
+        BeginDrawing();
+        ClearBackground(Color{18, 20, 26, 255});   // opaque near-black blue
+
+        DrawBoids(boids, config);
+
+        // TextFormat is raylib's printf-style formatter; "%zu" prints a
+        // std::size_t. This HUD is the start of the metrics requirement
+        // (boid count and FPS now; mode name and step-time in ms later).
+        DrawText(TextFormat("Boids: %zu", boids.size()), 20, 20, 20, RAYWHITE);
+        DrawText(TextFormat("FPS: %d", GetFPS()), 20, 48, 20, RAYWHITE);
+        DrawText("UP: +100 boids  DOWN: -100 boids", 20, screenHeight - 32, 18, Color{160, 165, 180, 255});
+        EndDrawing();
+    }
+
+    CloseWindow();   // releases the GL context and window
+    return 0;
 }
