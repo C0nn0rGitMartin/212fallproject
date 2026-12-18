@@ -36,8 +36,9 @@ re-runs premake for you, so `setup.sh`/`setup.bat` are not needed first.
 
 ## Controls
 
-- `UP` / `DOWN`: add / remove 100 boids (population caps at 5,000)
-- `M`: switch neighbor query between naive O(N^2) and spatial hash
+- `UP` / `DOWN`: add / remove 100 boids (population caps at 6,000)
+- `M`: cycle the neighbor query — naive O(N^2), spatial-hash grid, direct fixed-grid
+- `G`: toggle a grid overlay that draws the active grid's cells behind the flock
 - `ESC` or window close: quit
 
 ## Build configurations
@@ -46,6 +47,7 @@ re-runs premake for you, so `setup.sh`/`setup.bat` are not needed first.
 make                      # debug x64 (default)
 make config=release_x64   # optimized; use this for FPS comparisons
 make clean                # remove build outputs
+#run make config=release_x64 and ./bin/Debug/Finalproject
 ```
 
 Re-run `./setup.sh` (or the VS Code build task) only after adding or renaming

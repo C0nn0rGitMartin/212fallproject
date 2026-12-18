@@ -1,81 +1,74 @@
-#include "SpatialHash.h"   // the declarations this file implements
+#include "SpatialHash.h"
 
-#include <cmath>          // std::ceil, std::floor
+#include <cmath>
 
-// ---------------------------------------------------------------------------
-// SpatialHash constructor — stores the cell size, clamped for safety.
-// ---------------------------------------------------------------------------
 SpatialHash::SpatialHash(float cellSize)
     : cellSize_(cellSize > 0.0f ? cellSize : 1.0f) {
 }
+//initializes a spatialhash, also forcing a minimum of 1.0 for cellsize calculations
+// std::map creates actual hash map and keys/collisions
 
-// ---------------------------------------------------------------------------
-// Rebuild — refill the grid for this frame.
-//
-// Two phases:
-//   1. Size the grid from the CURRENT window dimensions (cheap raylib
-//      property reads) so a resized window still divides correctly.
-//   2. Clear last frame's buckets, then insert every boid into the one cell
-//      containing its position: compute the cell index per axis, pack the
-//      pair into a key (Key folds indices toroidally), append the pointer.
-//
-// buckets_.reserve() pre-sizes the hash table's bucket array so the N inserts
-// of this frame do not trigger repeated rehash-growth passes — the same
-// reserve-before-fill idea SpawnBoids applies to its std::vector.
-//
-// Clearing and reinserting each frame is the standard approach for moving
-// agents: updating individual entries as boids cross cell borders costs more
-// bookkeeping than a plain O(N) refill.
-//
-// Time complexity: O(N) average (N inserts into an average-O(1) map).
-// Space complexity: O(N) across all buckets.
-// ---------------------------------------------------------------------------
+// Sizes the grid from the current window, clears last frame's buckets, and
+// inserts each boid into its cell. Clear-and-refill beats per-move updates
+// because every boid relocates each frame. O(N) average.
 void SpatialHash::Rebuild(const std::vector<Boid>& boids) {
     const float width = static_cast<float>(GetScreenWidth());
     const float height = static_cast<float>(GetScreenHeight());
 
     cellsX_ = static_cast<int>(std::ceil(width / cellSize_));
     cellsY_ = static_cast<int>(std::ceil(height / cellSize_));
-    if (cellsX_ < 1) cellsX_ = 1;   // degenerate/tiny windows still yield a grid
+    if (cellsX_ < 1) cellsX_ = 1;
     if (cellsY_ < 1) cellsY_ = 1;
 
     buckets_.clear();
-    buckets_.reserve(boids.size());
+    buckets_.reserve(boids.size());   // minimizes buckets to total amount of boids
+                                      // for no reshaping!
 
     for (const Boid& boid : boids) {
-        const int cx = CellIndexOf(boid.position.x);
-        const int cy = CellIndexOf(boid.position.y);
-        buckets_[Key(cx, cy)].push_back(&boid);   // operator[] default-creates the bucket on first use
+        buckets_[Key(CellIndexOf(boid.position.x), CellIndexOf(boid.position.y))].push_back(&boid);
     }
+    //calculate position, then append the boid's key to buckets
 }
 
-// ---------------------------------------------------------------------------
-// CellIndexOf — cell index along one axis for a world-space coordinate.
-// Dividing by cellSize_ and flooring yields the correct cell for any input
-// sign; out-of-range indices are folded back into the grid by Key below.
-// Time complexity: O(1).
-// ---------------------------------------------------------------------------
 int SpatialHash::CellIndexOf(float coordinate, float cellSize) {
     return static_cast<int>(std::floor(coordinate / cellSize));
 }
+//calculates the index for cellsize and coordinate given
 
 int SpatialHash::CellIndexOf(float coordinate) const {
     return CellIndexOf(coordinate, cellSize_);
 }
+//calculate index for overloaded case of only coordinate when called
 
-// ---------------------------------------------------------------------------
-// Key — packs a cell (cx, cy) into one integer hash-table key.
-//
-// Fold first: ((index % dim) + dim) % dim maps any integer — including the
-// out-of-range and negative values a toroidal query produces — onto
-// [0, dim), stitching screen edges together (column cellsX_ becomes 0).
-// Pack second: column * rows + row gives every cell a distinct non-negative
-// key with no custom hash function for a pair type.
-// Time complexity: O(1).
-// ---------------------------------------------------------------------------
+float SpatialHash::CellSize() const {
+    return cellSize_;
+}
+
+int SpatialHash::CellsX() const {
+    return cellsX_;
+}
+
+int SpatialHash::CellsY() const {
+    return cellsY_;
+}
+
+int SpatialHash::CountAt(int cx, int cy) const {
+    const auto found = buckets_.find(Key(cx, cy));
+    if (found == buckets_.end()) return 0;
+    return static_cast<int>(found->second.size());
+    //occupancy of a cell, returns a bucket size, if empty theres an empty bucket. Lookup is average O(1) to find.
+
+}
+
+// Folds indices modulo the grid dimensions (toroidal edges) and packs them
+// into one integer key. O(1).
 std::size_t SpatialHash::Key(int cx, int cy) const {
     const int fx = ((cx % cellsX_) + cellsX_) % cellsX_;
     const int fy = ((cy % cellsY_) + cellsY_) % cellsY_;
     return static_cast<std::size_t>(fx) * static_cast<std::size_t>(cellsY_)
          + static_cast<std::size_t>(fy);
+        // hash key generated by CLINE. returns fx and fy from 
+        // the boid's position, changing for each position so buckets are nearby
+        // neighbors. Then returns a integer calculated from those numbers,
+        // caste to size_t.
 }
