@@ -38,7 +38,7 @@ int main() {
     while (!WindowShouldClose()) {
         // --- Input ---------------------------------------------------------
         // Variable boid counts so both modes can later be shown scaling from
-        // hundreds to 10,000+. IsKeyPressed fires once per physical press.
+        // hundreds to 10,000+. IsKeyPressed done once per physical press.
         // Adding spawns a batch and appends it; removing uses resize() to
         // truncate the vector (destroying only the tail elements).
         if (IsKeyPressed(KEY_UP)) {
@@ -59,16 +59,25 @@ int main() {
         // All drawing must sit between BeginDrawing/EndDrawing; raylib swaps
         // the finished frame to the screen at EndDrawing.
         BeginDrawing();
-        ClearBackground(Color{18, 20, 26, 255});   // opaque near-black blue
+        ClearBackground(Color{10, 12, 18, 255});   // opaque near-black blue
 
         DrawBoids(boids, config);
+
+        // Translucent backing panels keep the HUD readable when the flock
+        // grows dense enough to cover the whole screen.
+        const Color panel{12, 16, 24, 200};
+        const Color panelEdge{70, 82, 102, 255};
+        DrawRectangle(12, 12, 250, 64, panel);
+        DrawRectangleLinesEx(Rectangle{12, 12, 250, 64}, 1, panelEdge);
+        DrawRectangle(12, screenHeight - 44, 344, 34, panel);
+        DrawRectangleLinesEx(Rectangle{12, static_cast<float>(screenHeight) - 44, 344, 34}, 1, panelEdge);
 
         // TextFormat is raylib's printf-style formatter; "%zu" prints a
         // std::size_t. This HUD is the start of the metrics requirement
         // (boid count and FPS now; mode name and step-time in ms later).
         DrawText(TextFormat("Boids: %zu", boids.size()), 20, 20, 20, RAYWHITE);
         DrawText(TextFormat("FPS: %d", GetFPS()), 20, 48, 20, RAYWHITE);
-        DrawText("UP: +100 boids  DOWN: -100 boids", 20, screenHeight - 32, 18, Color{160, 165, 180, 255});
+        DrawText("UP: +100 boids  DOWN: -100 boids", 20, screenHeight - 38, 18, Color{212, 218, 228, 255});
         EndDrawing();
     }
 
