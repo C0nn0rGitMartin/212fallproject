@@ -36,7 +36,8 @@ re-runs premake for you, so `setup.sh`/`setup.bat` are not needed first.
 
 ## Controls
 
-- `UP` / `DOWN`: add / remove 100 boids
+- `UP` / `DOWN`: add / remove 100 boids (population caps at 5,000)
+- `M`: switch neighbor query between naive O(N^2) and spatial hash
 - `ESC` or window close: quit
 
 ## Build configurations

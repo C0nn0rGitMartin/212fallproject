@@ -1,4 +1,5 @@
 #include "Boid.h"        // the declarations this file implements
+#include "SpatialHash.h" // SpatialHash: the neighbor-query data structure
 
 #include <cmath>         // std::cos, std::sqrt, std::atan2
 #include <random>        // std::mt19937, std::random_device, distributions
@@ -25,7 +26,7 @@ static Vector2 Normalized(Vector2 v) {
 // screen: the raw difference is folded into [-width/2, width/2] per axis, so
 // a boid at the right edge measures a neighbor just past the LEFT edge as
 // being a few pixels away — not a whole screen away. Using this in the
-// neighbor scan keeps perception consistent with the wrap-around movement;
+// neighbor scans keeps perception consistent with the wrap-around movement;
 // without it, flocks would visually split whenever members straddle a border.
 // Time complexity: O(1).
 static Vector2 ToroidalDelta(Vector2 from, Vector2 to, float width, float height) {
@@ -39,27 +40,54 @@ static Vector2 ToroidalDelta(Vector2 from, Vector2 to, float width, float height
 }
 
 // ===========================================================================
-// Flocking: the naive (brute-force) neighbor implementation.
+// Flocking rules — shared by BOTH neighbor-query implementations.
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
-// AccumulateRules — the O(N) neighbor scan half of naive flocking.
+// AccumulateOne — applies the three Reynolds rules for ONE (self, other)
+// pair into the running sums. Both query modes funnel every candidate
+// neighbor through this single function, which is what guarantees naive and
+// hash mode compute identical steering for identical inputs: only neighbor
+// DISCOVERY differs between the modes, never the rule math.
 //
-// Walks the ENTIRE flock once and adds every boid inside
-// BoidConfig::perceptionRadius of boids[index] into three running sums:
-//
-//   alignSum      — neighbor headings (each velocity is already unit-length),
-//                   later averaged -> Alignment rule direction.
-//   cohesionSum   — neighbor offsets from this boid, later normalized ->
-//                   the direction toward the neighbors' centroid
-//                   (Cohesion rule direction).
-//   separationSum — AWAY-offsets (negated deltas) weighted by 1/distSq, but
-//                   only for neighbors closer than separationRadius, so
-//                   crowding pushes hard and distance pushes gently
-//                   (Separation rule direction).
+//   alignSum      — other's heading (unit vector) for Alignment.
+//   cohesionSum   — offset toward other, for Cohesion (centroid direction).
+//   separationSum — away-offset weighted 1/distSq, for Separation, only
+//                   when other is closer than separationRadius.
 //
 // Distance checks compare squared distances against squared radii, which
 // avoids a std::sqrt per pair — valid because both sides are non-negative.
+// Time complexity: O(1).
+// ---------------------------------------------------------------------------
+static void AccumulateOne(const Boid& self, const Boid& other, const BoidConfig& config,
+                          float width, float height,
+                          Vector2& alignSum, Vector2& cohesionSum, Vector2& separationSum,
+                          std::size_t& neighborCount) {
+    const Vector2 delta = ToroidalDelta(self.position, other.position, width, height);
+    const float distSq = delta.x * delta.x + delta.y * delta.y;
+    const float perceptionSq = config.perceptionRadius * config.perceptionRadius;
+    const float separationSq = config.separationRadius * config.separationRadius;
+
+    if (distSq >= perceptionSq) return;   // outside perception radius: not a neighbor
+
+    ++neighborCount;
+    alignSum.x += other.velocity.x;
+    alignSum.y += other.velocity.y;
+    cohesionSum.x += delta.x;
+    cohesionSum.y += delta.y;
+    if (distSq < separationSq && distSq > 1e-6f) {   // guard: avoid dividing by a boid at the same point
+        separationSum.x -= delta.x / distSq;
+        separationSum.y -= delta.y / distSq;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AccumulateRules — the O(N) scan half of NAIVE flocking.
+//
+// Walks the ENTIRE flock once and passes every boid except self through
+// AccumulateOne. This untouched full-flock sweep is the entire difference
+// between the two modes: the hash-based twin below visits only the boids
+// that share the query boid's 3x3 cell neighborhood.
 //
 // Time complexity: O(N) — one pass over all boids for this ONE boid.
 // Space complexity: O(1) — three sums and a counter, no neighbor list stored.
@@ -69,33 +97,50 @@ static void AccumulateRules(const std::vector<Boid>& boids, std::size_t index, c
                             std::size_t& neighborCount) {
     const float width = static_cast<float>(GetScreenWidth());
     const float height = static_cast<float>(GetScreenHeight());
-    const float perceptionSq = config.perceptionRadius * config.perceptionRadius;
-    const float separationSq = config.separationRadius * config.separationRadius;
-
     const Boid& self = boids[index];
 
     for (std::size_t j = 0; j < boids.size(); ++j) {
         if (j == index) continue;   // a boid never counts itself as a neighbor
-
-        const Vector2 delta = ToroidalDelta(self.position, boids[j].position, width, height);
-        const float distSq = delta.x * delta.x + delta.y * delta.y;
-
-        if (distSq >= perceptionSq) continue;   // outside perception radius: skip
-
-        ++neighborCount;
-        alignSum.x += boids[j].velocity.x;
-        alignSum.y += boids[j].velocity.y;
-        cohesionSum.x += delta.x;
-        cohesionSum.y += delta.y;
-        if (distSq < separationSq && distSq > 1e-6f) {   // guard: avoid dividing by a boid at the same point
-            separationSum.x -= delta.x / distSq;
-            separationSum.y -= delta.y / distSq;
-        }
+        AccumulateOne(self, boids[j], config, width, height,
+                      alignSum, cohesionSum, separationSum, neighborCount);
     }
 }
 
 // ---------------------------------------------------------------------------
-// BlendRules — the combination half of naive flocking.
+// AccumulateRulesHash — the query half of SPATIAL-HASH flocking.
+//
+// Same signature and same sums as AccumulateRules, but candidates come from
+// SpatialHash::ForEachNeighbor: it visits only the cells overlapping the
+// circle (self.position, perceptionRadius) — at most a 3x3 cell block
+// because the hash is built with cellSize == perceptionRadius. The visitor
+// is a lambda (an inline callable): the hash hands it each stored boid, and
+// the lambda applies the shared per-neighbor rule math. The pointer
+// comparison skips self — identity, not distance, is the right test because
+// the hash may return the boid itself from its own cell.
+// ForEachNeighbor returns a superset of true neighbors (cell overlap is
+// coarser than the radius), and AccumulateOne's perception-radius check
+// filters exactly as the naive mode does, so results match.
+//
+// Time complexity: O(k) — k = boids actually stored in the visited cells,
+// i.e. LOCAL density, independent of total flock size N.
+// Space complexity: O(1) beyond the hash owned by UpdateBoids.
+// ---------------------------------------------------------------------------
+static void AccumulateRulesHash(const Boid& self, const BoidConfig& config, const SpatialHash& hash,
+                                Vector2& alignSum, Vector2& cohesionSum, Vector2& separationSum,
+                                std::size_t& neighborCount) {
+    const float width = static_cast<float>(GetScreenWidth());
+    const float height = static_cast<float>(GetScreenHeight());
+
+    hash.ForEachNeighbor(self.position, config.perceptionRadius,
+                         [&](const Boid& other) {
+                             if (&other == &self) return;   // skip the querying boid itself
+                             AccumulateOne(self, other, config, width, height,
+                                           alignSum, cohesionSum, separationSum, neighborCount);
+                         });
+}
+
+// ---------------------------------------------------------------------------
+// BlendRules — the combination half shared by BOTH flocking modes.
 //
 // Turns the accumulated sums into one steering vector:
 //   Alignment  = average neighbor heading, normalized to a direction.
@@ -131,9 +176,8 @@ static Vector2 BlendRules(Vector2 alignSum, Vector2 cohesionSum, Vector2 separat
 //
 // Time complexity: O(N) per call — the scan visits the entire flock once.
 // Called for each of the N boids every frame, the simulation pays O(N^2)
-// in total. That quadratic total is the BASELINE the spatial-hash mode will
-// replace: the hash performs the same rule math but only visits the handful
-// of boids sharing this boid's 3x3 cell neighborhood.
+// in total; that quadratic total is the BASELINE the spatial-hash mode
+// replaces.
 // Space complexity: O(1) beyond its inputs.
 // ---------------------------------------------------------------------------
 Vector2 FlockSteerNaive(const std::vector<Boid>& boids, std::size_t index, const BoidConfig& config) {
@@ -143,6 +187,29 @@ Vector2 FlockSteerNaive(const std::vector<Boid>& boids, std::size_t index, const
     std::size_t neighborCount = 0;
 
     AccumulateRules(boids, index, config, alignSum, cohesionSum, separationSum, neighborCount);
+    return BlendRules(alignSum, cohesionSum, separationSum, neighborCount, config);
+}
+
+// ---------------------------------------------------------------------------
+// FlockSteerHash
+//
+// Same composition as FlockSteerNaive, with AccumulateRulesHash supplying
+// the candidates: hash query for near-cell boids, shared rule math, shared
+// blending. The symmetry is deliberate and is the project's comparison in
+// miniature — identical flocking behavior, different neighbor discovery.
+//
+// Time complexity: O(k) per call as documented on AccumulateRulesHash;
+// together with the per-frame O(N) Rebuild, hash-mode simulation runs in
+// O(N) expected time versus the naive mode's O(N^2).
+// Space complexity: O(1) beyond the hash passed in.
+// ---------------------------------------------------------------------------
+Vector2 FlockSteerHash(const std::vector<Boid>& boids, std::size_t index, const BoidConfig& config, const SpatialHash& hash) {
+    Vector2 alignSum{0.0f, 0.0f};
+    Vector2 cohesionSum{0.0f, 0.0f};
+    Vector2 separationSum{0.0f, 0.0f};
+    std::size_t neighborCount = 0;
+
+    AccumulateRulesHash(boids[index], config, hash, alignSum, cohesionSum, separationSum, neighborCount);
     return BlendRules(alignSum, cohesionSum, separationSum, neighborCount, config);
 }
 
@@ -234,25 +301,43 @@ std::vector<Boid> SpawnBoids(std::size_t count, int screenWidth, int screenHeigh
 // ---------------------------------------------------------------------------
 // UpdateBoids — the simulation step, as a three-stage pipeline per boid:
 //
-//   1. Query neighbors and compute a steering vector (FlockSteerNaive).
+//   1. Query neighbors and compute a steering vector — FlockSteerNaive or
+//      FlockSteerHash, chosen by useSpatialHash. In hash mode, an O(N)
+//      SpatialHash::Rebuild runs ONCE for the whole frame before any query,
+//      because every boid then queries the same frame-consistent snapshot.
 //   2. Bend the boid's heading toward that steering vector (SteerHeading).
 //   3. Integrate position along the heading and wrap edges (MoveAndWrap).
 //
+// The if/else branches differ ONLY in stage 1; stages 2 and 3 are shared
+// lines, so the two modes remain directly comparable performance-wise.
 // GetScreenWidth()/GetScreenHeight() are raylib calls, cheap property reads.
 //
-// Time complexity: O(N^2) — stage 1 dominates: each of the N boids scans all
-// N flock members. Stages 2 and 3 are O(1) per boid, O(N) across the flock.
-// When the spatial-hash mode replaces stage 1, the pipeline shape stays
-// identical and only the neighbor query changes.
+// Time complexity: O(N^2) in naive mode — each of the N boids scans all N
+// flock members; O(N) expected in hash mode — one Rebuild plus N queries
+// whose cost follows local density, not flock size. Stages 2 and 3 are O(1)
+// per boid in both modes.
 // ---------------------------------------------------------------------------
-void UpdateBoids(std::vector<Boid>& boids, float dt, const BoidConfig& config) {
+void UpdateBoids(std::vector<Boid>& boids, float dt, const BoidConfig& config, bool useSpatialHash) {
     const float width = static_cast<float>(GetScreenWidth());
     const float height = static_cast<float>(GetScreenHeight());
 
-    for (std::size_t i = 0; i < boids.size(); ++i) {   // index loop: the query needs each boid's own index
-        const Vector2 steer = FlockSteerNaive(boids, i, config);
-        boids[i].velocity = SteerHeading(boids[i].velocity, steer, config, dt);
-        MoveAndWrap(boids[i], dt, config, width, height);
+    if (useSpatialHash) {
+        // Built per frame and scoped to this branch: the table's memory is
+        // freed when the frame ends, and naive mode never touches it.
+        SpatialHash hash(config.perceptionRadius);   // cellSize == radius -> 3x3 query window
+        hash.Rebuild(boids);
+
+        for (std::size_t i = 0; i < boids.size(); ++i) {
+            const Vector2 steer = FlockSteerHash(boids, i, config, hash);
+            boids[i].velocity = SteerHeading(boids[i].velocity, steer, config, dt);
+            MoveAndWrap(boids[i], dt, config, width, height);
+        }
+    } else {
+        for (std::size_t i = 0; i < boids.size(); ++i) {
+            const Vector2 steer = FlockSteerNaive(boids, i, config);
+            boids[i].velocity = SteerHeading(boids[i].velocity, steer, config, dt);
+            MoveAndWrap(boids[i], dt, config, width, height);
+        }
     }
 }
 
