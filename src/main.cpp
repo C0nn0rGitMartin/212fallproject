@@ -67,16 +67,19 @@ int main() {
         // grows dense enough to cover the whole screen.
         const Color panel{12, 16, 24, 200};
         const Color panelEdge{70, 82, 102, 255};
-        DrawRectangle(12, 12, 250, 64, panel);
-        DrawRectangleLinesEx(Rectangle{12, 12, 250, 64}, 1, panelEdge);
+        DrawRectangle(12, 12, 268, 92, panel);
+        DrawRectangleLinesEx(Rectangle{12, 12, 268, 92}, 1, panelEdge);
         DrawRectangle(12, screenHeight - 44, 344, 34, panel);
         DrawRectangleLinesEx(Rectangle{12, static_cast<float>(screenHeight) - 44, 344, 34}, 1, panelEdge);
 
         // TextFormat is raylib's printf-style formatter; "%zu" prints a
         // std::size_t. This HUD is the start of the metrics requirement
-        // (boid count and FPS now; mode name and step-time in ms later).
+        // (boid count, FPS, and mode now; step-time in ms later).
         DrawText(TextFormat("Boids: %zu", boids.size()), 20, 20, 20, RAYWHITE);
         DrawText(TextFormat("FPS: %d", GetFPS()), 20, 48, 20, RAYWHITE);
+        // Mode line: states which neighbor-query implementation is running,
+        // so a viewer of the demo can tell what they are looking at.
+        DrawText("Mode: Naive (O(N^2))", 20, 76, 20, Color{255, 204, 92, 255});
         DrawText("UP: +100 boids  DOWN: -100 boids", 20, screenHeight - 38, 18, Color{212, 218, 228, 255});
         EndDrawing();
     }

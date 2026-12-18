@@ -43,12 +43,18 @@ struct Boid {
 // ---------------------------------------------------------------------------
 // struct BoidConfig — tunable parameters shared by the whole flock.
 // Collecting them in one struct (instead of loose constants scattered through
-// files) means behavior can be changed in exactly one place, and later the
-// separation/alignment/cohesion weights will live here too.
+// files) means behavior can be changed in exactly one place. The flocking
+// rules' radii and weights live here, alongside the motion and drawing knobs.
 // ---------------------------------------------------------------------------
 struct BoidConfig {
-    float maxSpeed = 120.0f;   // cruising speed in pixels per second
-    float drawRadius = 6.0f;   // visual radius of one boid's triangle
+    float maxSpeed = 120.0f;         // cruising speed in pixels per second
+    float drawRadius = 6.0f;         // visual radius of one boid's triangle
+    float perceptionRadius = 60.0f;  // neighbors closer than this influence the boid
+    float separationRadius = 24.0f;  // inside this radius, neighbors push the boid away
+    float separationWeight = 1.6f;   // how strongly boids avoid crowding
+    float alignmentWeight = 1.0f;    // how strongly boids match neighbor headings
+    float cohesionWeight = 0.9f;     // how strongly boids drift toward the flock center
+    float steerGain = 2.0f;         // how quickly a heading bends toward its steering vector
 };
 
 // Spawn `count` boids: uniformly random positions, uniformly random headings.
@@ -56,11 +62,24 @@ struct BoidConfig {
 // Space complexity: O(N) — the returned vector stores all N boids.
 std::vector<Boid> SpawnBoids(std::size_t count, int screenWidth, int screenHeight);
 
-// Advance the simulation one frame: move each boid along its heading and wrap
-// positions around the window edges (toroidal world).
-// Time complexity: O(N). No neighbor interactions yet — the naive O(N^2)
-// pass and the spatial-hash alternative will be added inside this step in
-// later commits.
+// Steering vector for one boid, computed by brute-force scanning the whole
+// flock for neighbors within BoidConfig::perceptionRadius. Implements the
+// three classic Reynolds flocking rules: separation, alignment, cohesion.
+// In Boid.cpp this is factored into two file-local helpers — AccumulateRules
+// (the O(N) scan) and BlendRules (the O(1) combination) — so the query and
+// the rule math can each be read on their own.
+// Time complexity: O(N) per call; the simulation calls it once per boid per
+// frame, so the flock pays O(N^2) overall — the baseline the spatial-hash
+// mode will replace with near-constant-time neighbor lookups.
+// Space complexity: O(1) — running sums only, no neighbor list is stored.
+Vector2 FlockSteerNaive(const std::vector<Boid>& boids, std::size_t index, const BoidConfig& config);
+
+// Advance the simulation one frame, running a three-stage pipeline per boid:
+// query neighbors for a steering vector, bend the heading toward it, then
+// move along the heading and wrap positions around the window edges
+// (toroidal world).
+// Time complexity: O(N^2) — the neighbor query in FlockSteerNaive dominates;
+// steering and movement are O(N) combined.
 void UpdateBoids(std::vector<Boid>& boids, float dt, const BoidConfig& config);
 
 // Render every boid as a small triangle rotated toward its heading.
